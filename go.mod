@@ -2,7 +2,7 @@ module github.com/rancher/scc-operator
 
 go 1.26.0
 
-toolchain go1.26.12
+toolchain go1.27.5
 
 replace (
 	k8s.io/api => k8s.io/api v0.37.2
