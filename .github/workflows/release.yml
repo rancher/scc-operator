@@ -102,7 +102,7 @@ jobs:
 
       - name: Check SemVer Characteristics
         id: semver_check
-        uses: rancher/orbs-automation/actions/classify-tag@v0.0.9
+        uses: rancher/orbs-automation/actions/classify-tag@v0.0.11
 
       - name: "Read prime prod secrets"
         if: ${{github.repository == 'rancher/scc-operator' && steps.semver_check.outputs.HAS_PRERELEASE == 'false'}}
@@ -141,7 +141,7 @@ jobs:
 
       - name: Check SemVer Characteristics
         id: semver_check
-        uses: rancher/orbs-automation/actions/classify-tag@v0.0.9
+        uses: rancher/orbs-automation/actions/classify-tag@v0.0.11
 
       - name: Fully publish release (retry until visible)
         env:
