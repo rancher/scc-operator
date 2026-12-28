@@ -394,10 +394,16 @@ func (s *sccOnlineMode) selectBestActivation(activations []*sccreg.Activation, r
 // Returns true if an upgrade is needed (current version differs from ProductVersion in status).
 // This avoids an SCC API call by using the locally stored ProductVersion field.
 func (s *sccOnlineMode) needsVersionUpgrade(registration *v1.Registration, currentVersion string) bool {
-	// If we've never set a product version, no upgrade needed (initial activation will handle it)
-	if registration.Status.ActivationStatus.ProductVersion == nil {
-		s.log.Debugf("no product version saved in status, skipping version check")
+	if currentVersion == "" {
+		s.log.Debugf("no current version available, skipping version check")
 		return false
+	}
+
+	// Registrations created by operators predating ProductVersion never had it recorded.
+	// Treat unknown as needing an upgrade so the current version is sent to SCC (Activate is idempotent).
+	if registration.Status.ActivationStatus.ProductVersion == nil {
+		s.log.Debugf("no product version saved in status, upgrade needed to record current version %s", currentVersion)
+		return true
 	}
 
 	savedVersion := *registration.Status.ActivationStatus.ProductVersion
@@ -508,8 +514,12 @@ func (s *sccOnlineMode) Keepalive(registrationObj *v1.Registration) error {
 	// Check if Rancher version has changed and upgrade activation if needed
 	_, currentVersion, _ := s.rancherMetrics.GetProductIdentifier()
 	if s.needsVersionUpgrade(registrationObj, currentVersion) {
+		savedVersion := "unknown"
+		if registrationObj.Status.ActivationStatus.ProductVersion != nil {
+			savedVersion = *registrationObj.Status.ActivationStatus.ProductVersion
+		}
 		s.log.Infof("Rancher version changed from %s to %s for registration %s, upgrading activation",
-			*registrationObj.Status.ActivationStatus.ProductVersion, currentVersion, registrationObj.Name)
+			savedVersion, currentVersion, registrationObj.Name)
 
 		// Fetch the SCC registration code; for 80% of users this should be a real code
 		// The other cases are either:

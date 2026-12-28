@@ -36,11 +36,13 @@ import (
 )
 
 const (
-	controllerID    = "prime-registration"
-	prodBaseCheckin = time.Hour * 20
-	prodMinCheckin  = prodBaseCheckin - (3 * time.Hour)
-	devBaseCheckin  = time.Minute * 30
-	devMinCheckin   = devBaseCheckin - (10 * time.Minute)
+	controllerID      = "prime-registration"
+	prodBaseCheckin   = time.Hour * 20
+	prodMinCheckin    = prodBaseCheckin - (3 * time.Hour)
+	devBaseCheckin    = time.Minute * 30
+	devMinCheckin     = devBaseCheckin - (10 * time.Minute)
+	prodBackfillRetry = time.Hour
+	devBackfillRetry  = 5 * time.Minute
 )
 
 // SCCHandler Defines a common interface for online and offline operations
@@ -621,7 +623,8 @@ func (h *handler) OnRegistrationChange(_ string, registrationObj *v1.Registratio
 	// Skip keepalive for anything activated within the last 20 hours
 	if !registrationHandler.NeedsRegistration(registrationObj) &&
 		!registrationHandler.NeedsActivation(registrationObj) &&
-		registrationObj.Spec.SyncNow == nil {
+		registrationObj.Spec.SyncNow == nil &&
+		!needsProductVersionBackfill(registrationObj) {
 		if !registrationObj.Status.ActivationStatus.LastValidatedTS.IsZero() &&
 			registrationObj.Status.ActivationStatus.LastValidatedTS.Time.After(minResyncInterval()) {
 			timeSinceValidation := time.Since(registrationObj.Status.ActivationStatus.LastValidatedTS.Time)
@@ -900,42 +903,59 @@ func (h *handler) handleMetricsSecretUpdate(metricsSecret *corev1.Secret) (*core
 	}
 
 	for _, registration := range registrationsList {
-		// Skip offline mode registrations
-		if registration.Spec.Mode == v1.RegistrationModeOffline {
+		if !registrationNeedsVersionSync(registration, currentVersion) {
+			h.log.Debugf("registration %s does not need a version sync for current version %s", registration.Name, currentVersion)
 			continue
 		}
 
-		// Skip registrations that haven't been activated yet
-		if !registration.Status.ActivationStatus.Activated {
-			continue
+		savedVersion := "unknown"
+		if registration.Status.ActivationStatus.ProductVersion != nil {
+			savedVersion = *registration.Status.ActivationStatus.ProductVersion
 		}
+		h.log.Infof("version mismatch detected for registration %s: saved=%s, current=%s - triggering sync",
+			registration.Name, savedVersion, currentVersion)
 
-		// Skip if no product version saved yet (will be set during next activation/keepalive)
-		if registration.Status.ActivationStatus.ProductVersion == nil {
-			continue
-		}
+		// Trigger immediate sync by setting syncNow flag
+		toUpdate := registration.DeepCopy()
+		syncNow := true
+		toUpdate.Spec.SyncNow = &syncNow
 
-		savedVersion := *registration.Status.ActivationStatus.ProductVersion
-		if savedVersion != currentVersion {
-			h.log.Infof("version mismatch detected for registration %s: saved=%s, current=%s - triggering sync",
-				registration.Name, savedVersion, currentVersion)
-
-			// Trigger immediate sync by setting syncNow flag
-			toUpdate := registration.DeepCopy()
-			syncNow := true
-			toUpdate.Spec.SyncNow = &syncNow
-
-			updated, updateErr := h.registrations.Update(toUpdate)
-			if updateErr != nil {
-				h.log.Errorf("failed to trigger sync for registration %s: %v", registration.Name, updateErr)
-				// Continue with other registrations even if one fails
-			} else {
-				h.log.Debugf("triggered sync for registration %s due to version change (new resourceVersion: %s)", updated.Name, updated.ResourceVersion)
-			}
+		updated, updateErr := h.registrations.Update(toUpdate)
+		if updateErr != nil {
+			h.log.Errorf("failed to trigger sync for registration %s: %v", registration.Name, updateErr)
+			// Continue with other registrations even if one fails
 		} else {
-			h.log.Debugf("registration %s version matches current version %s, no sync needed", registration.Name, currentVersion)
+			h.log.Debugf("triggered sync for registration %s due to version change (new resourceVersion: %s)", updated.Name, updated.ResourceVersion)
 		}
 	}
 
 	return metricsSecret, nil
+}
+
+// needsProductVersionBackfill reports whether an activated online registration has no recorded ProductVersion.
+// Registrations created by operators predating ProductVersion lack it, and must not wait for the keepalive
+// throttle, otherwise Rancher upgrades are not reported to SCC until the next scheduled keepalive.
+// The bypass is rate limited by the backfill retry interval: if a keepalive just succeeded but the metadata
+// refresh failed to record ProductVersion, the status update re-enqueues the registration, and without this
+// guard every reconcile would immediately hit SCC again.
+func needsProductVersionBackfill(registration *v1.Registration) bool {
+	if registration.Spec.Mode == v1.RegistrationModeOffline ||
+		!registration.Status.ActivationStatus.Activated ||
+		registration.Status.ActivationStatus.ProductVersion != nil {
+		return false
+	}
+
+	lastValidated := registration.Status.ActivationStatus.LastValidatedTS
+	return lastValidated.IsZero() || lastValidated.Time.Before(minBackfillRetryInterval())
+}
+
+// registrationNeedsVersionSync reports whether a registration must be synced with SCC because its recorded
+// ProductVersion is missing or differs from the current Rancher version.
+func registrationNeedsVersionSync(registration *v1.Registration, currentVersion string) bool {
+	if registration.Spec.Mode == v1.RegistrationModeOffline || !registration.Status.ActivationStatus.Activated {
+		return false
+	}
+
+	savedVersion := registration.Status.ActivationStatus.ProductVersion
+	return savedVersion == nil || *savedVersion != currentVersion
 }

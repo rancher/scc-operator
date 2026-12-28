@@ -550,3 +550,52 @@ func TestUpdateRegistrationSecret(t *testing.T) {
 
 	sccOnline.updateRegistrationSecret(reg3)
 }
+
+func TestNeedsVersionUpgrade(t *testing.T) {
+	sccOnline := &sccOnlineMode{log: logging.NewLog()}
+	oldVersion := "2.15.1"
+	currentVersion := "2.15.3"
+
+	tests := []struct {
+		name           string
+		productVersion *string
+		currentVersion string
+		expected       bool
+	}{
+		{
+			name:           "missing product version needs upgrade",
+			productVersion: nil,
+			currentVersion: currentVersion,
+			expected:       true,
+		},
+		{
+			name:           "different product version needs upgrade",
+			productVersion: &oldVersion,
+			currentVersion: currentVersion,
+			expected:       true,
+		},
+		{
+			name:           "matching product version does not need upgrade",
+			productVersion: &currentVersion,
+			currentVersion: currentVersion,
+			expected:       false,
+		},
+		{
+			name:           "empty current version does not need upgrade",
+			productVersion: nil,
+			currentVersion: "",
+			expected:       false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			registration := &v1.Registration{
+				Status: v1.RegistrationStatus{
+					ActivationStatus: v1.SystemActivationState{ProductVersion: tt.productVersion},
+				},
+			}
+			assert.Equal(t, tt.expected, sccOnline.needsVersionUpgrade(registration, tt.currentVersion))
+		})
+	}
+}
