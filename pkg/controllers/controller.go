@@ -36,11 +36,13 @@ import (
 )
 
 const (
-	controllerID    = "prime-registration"
-	prodBaseCheckin = time.Hour * 20
-	prodMinCheckin  = prodBaseCheckin - (3 * time.Hour)
-	devBaseCheckin  = time.Minute * 30
-	devMinCheckin   = devBaseCheckin - (10 * time.Minute)
+	controllerID      = "prime-registration"
+	prodBaseCheckin   = time.Hour * 20
+	prodMinCheckin    = prodBaseCheckin - (3 * time.Hour)
+	devBaseCheckin    = time.Minute * 30
+	devMinCheckin     = devBaseCheckin - (10 * time.Minute)
+	prodBackfillRetry = time.Hour
+	devBackfillRetry  = 5 * time.Minute
 )
 
 // SCCHandler Defines a common interface for online and offline operations
@@ -933,10 +935,18 @@ func (h *handler) handleMetricsSecretUpdate(metricsSecret *corev1.Secret) (*core
 // needsProductVersionBackfill reports whether an activated online registration has no recorded ProductVersion.
 // Registrations created by operators predating ProductVersion lack it, and must not wait for the keepalive
 // throttle, otherwise Rancher upgrades are not reported to SCC until the next scheduled keepalive.
+// The bypass is rate limited by the backfill retry interval: if a keepalive just succeeded but the metadata
+// refresh failed to record ProductVersion, the status update re-enqueues the registration, and without this
+// guard every reconcile would immediately hit SCC again.
 func needsProductVersionBackfill(registration *v1.Registration) bool {
-	return registration.Spec.Mode != v1.RegistrationModeOffline &&
-		registration.Status.ActivationStatus.Activated &&
-		registration.Status.ActivationStatus.ProductVersion == nil
+	if registration.Spec.Mode == v1.RegistrationModeOffline ||
+		!registration.Status.ActivationStatus.Activated ||
+		registration.Status.ActivationStatus.ProductVersion != nil {
+		return false
+	}
+
+	lastValidated := registration.Status.ActivationStatus.LastValidatedTS
+	return lastValidated.IsZero() || lastValidated.Time.Before(minBackfillRetryInterval())
 }
 
 // registrationNeedsVersionSync reports whether a registration must be synced with SCC because its recorded

@@ -2,9 +2,12 @@ package controllers
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/rancher/scc-operator/internal/initializer"
 	v1 "github.com/rancher/scc-operator/pkg/apis/scc.cattle.io/v1"
 )
 
@@ -20,7 +23,16 @@ func registrationWithVersion(mode v1.RegistrationMode, activated bool, productVe
 	}
 }
 
+func withLastValidated(registration *v1.Registration, lastValidated time.Time) *v1.Registration {
+	registration.Status.ActivationStatus.LastValidatedTS = &metav1.Time{Time: lastValidated}
+	return registration
+}
+
 func TestNeedsProductVersionBackfill(t *testing.T) {
+	// minBackfillRetryInterval reads DevMode, which blocks until initialized.
+	// The test offsets below hold for both dev and prod retry intervals.
+	initializer.DevMode.Set(true)
+
 	version := "2.15.1"
 
 	tests := []struct {
@@ -47,6 +59,22 @@ func TestNeedsProductVersionBackfill(t *testing.T) {
 			name:         "offline registration does not need backfill",
 			registration: registrationWithVersion(v1.RegistrationModeOffline, true, nil),
 			expected:     false,
+		},
+		{
+			name: "recently validated registration without product version does not bypass throttle",
+			registration: withLastValidated(
+				registrationWithVersion(v1.RegistrationModeOnline, true, nil),
+				time.Now().Add(-1*time.Minute),
+			),
+			expected: false,
+		},
+		{
+			name: "registration without product version validated before retry interval needs backfill",
+			registration: withLastValidated(
+				registrationWithVersion(v1.RegistrationModeOnline, true, nil),
+				time.Now().Add(-prodBackfillRetry-time.Minute),
+			),
+			expected: true,
 		},
 	}
 
